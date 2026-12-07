@@ -42,7 +42,7 @@ void FishBotConfig::init(String namespace_)
         preferences.putString("wheel_dist_b", CONFIG_DEFAULT_KINEMATIC_WHEEL_DISTANCE_B);
 
         preferences.putString("dspeed_factor", CONFIG_DEFAULT_MOTOR_PARAM_DSPEED_FACTOR);
-        preferences.putString("mspeed_facotr", CONFIG_DEFAULT_MOTOR_PARAM_MSPEED_FACTOR);
+        preferences.putString("mspeed_factor", CONFIG_DEFAULT_MOTOR_PARAM_MSPEED_FACTOR);
         preferences.putString("calib_mx", CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_MX);
         preferences.putString("calib_dx", CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_DX);
         preferences.putString("calib_myaw", CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_MYAW);
@@ -252,6 +252,11 @@ float FishBotConfig::motor_param_dspeed_factor()
 }
 float FishBotConfig::motor_param_mspeed_factor()
 {
+    String factor = preferences.getString("mspeed_factor", "");
+    if (!factor.isEmpty())
+    {
+        return factor.toFloat();
+    }
     return preferences.getString("mspeed_facotr", CONFIG_DEFAULT_MOTOR_PARAM_MSPEED_FACTOR).toFloat();
 }
 float FishBotConfig::kinematics_calib_mx()

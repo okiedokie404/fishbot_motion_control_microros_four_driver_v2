@@ -32,5 +32,6 @@
         "random": "cpp",
         "chrono": "cpp",
         "algorithm": "cpp"
-    }
+    },
+    "cmake.sourceDirectory": "/home/ricky/fishtbot_mecanumv2/fishbot_driver/fishbot_motion_control_microros_four_driver_v2/extra_packages/fishbot_interfaces"
 }

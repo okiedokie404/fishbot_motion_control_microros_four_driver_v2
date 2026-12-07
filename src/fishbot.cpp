@@ -56,6 +56,27 @@ MPU6050 mpu(Wire);               // 初始化MPU6050对象
 ImuDriver imu(mpu);              // 初始化Imu对象
 imu_t imu_data;                  // IMU 数据对象
 
+static bool is_serial_transport = false;
+static portMUX_TYPE cmd_vel_mux = portMUX_INITIALIZER_UNLOCKED;
+static uint32_t last_cmd_vel_time_ms = 0;
+static bool cmd_vel_active = false;
+
+static void reset_motor_targets_locked()
+{
+    for (int i = 0; i < 4; i++)
+    {
+        pid_controller[i].update_target(0.0f);
+    }
+    cmd_vel_active = false;
+}
+
+static void reset_motor_targets()
+{
+    portENTER_CRITICAL(&cmd_vel_mux);
+    reset_motor_targets_locked();
+    portEXIT_CRITICAL(&cmd_vel_mux);
+}
+
 // WiFiEventCB 的回调函数,捕获 ESP32 系统中的 WiFi 事件
 // WiFiEvent_t event 是一个 WiFi 事件类型的变量，用于存储捕获到的 WiFi 事件。
 void WiFiEventCB(WiFiEvent_t event, WiFiEventInfo_t info)
@@ -257,6 +278,7 @@ bool setup_fishbot_transport()
     // 函数检查配置中的传输模式是否为 "CONFIG_TRANSPORT_MODE_WIFI_UDP_CLIENT"
     if (config.microros_transport_mode() == CONFIG_TRANSPORT_MODE_WIFI_UDP_CLIENT)
     {
+        is_serial_transport = false;
         // 将日志输出目标设置为串口，并注册一个回调函数 "WiFiEventCB"，以便在 WiFi 连接状态发生变化时进行处理。
         fishlog_set_target(Serial);
         WiFi.onEvent(WiFiEventCB);
@@ -268,6 +290,7 @@ bool setup_fishbot_transport()
     // 检查配置中的传输模式是否为 "CONFIG_TRANSPORT_MODE_SERIAL
     if (config.microros_transport_mode() == CONFIG_TRANSPORT_MODE_SERIAL)
     {
+        is_serial_transport = true;
         // 将日志输出目标设置为蓝牙串口
         fishlog_set_target_null(); // 不输出日志
         microros_setup_transport_serial_(Serial);
@@ -367,6 +390,12 @@ void loop_fishbot_control()
     static uint64_t last_update_info_time = millis();
     static uint8_t index = 0;
     kinematics.update_motor_ticks(micros(), encoders[0].getTicks(), encoders[1].getTicks(), encoders[2].getTicks(), encoders[3].getTicks());
+    portENTER_CRITICAL(&cmd_vel_mux);
+    if (cmd_vel_active && ((uint32_t)(millis() - last_cmd_vel_time_ms) > CONFIG_DEFAULT_ROS2_CMD_VEL_TIMEOUT_MS))
+    {
+        reset_motor_targets_locked();
+    }
+    portEXIT_CRITICAL(&cmd_vel_mux);
     for (index = 0; index < 4; index++)
     {
         // 目标速度为0时停止控制，解决 #https://fishros.org.cn/forum/topic/1372 问题
@@ -403,22 +432,25 @@ void loop_fishbot_transport()
 {
     static char result[10][32];
     static int config_result; // 用于存储解析配置数据的结果
-    // 不断读取串口数据，直到串口中没有数据可读
-    while (Serial.available())
+    // 仅在非 Serial micro-ROS 模式下读取串口配置，避免与 micro-ROS 争抢 UART 数据
+    if (!is_serial_transport)
     {
-        int c = Serial.read();
-        // 调用config对象的loop_config_uart函数，该函数用于解析读取到的配置数据，并将解析结果存储在result数组中
-        // config_result表示解析结果的状态
-        config_result = config.loop_config_uart(c, result);
-        if (config_result == CONFIG_PARSE_OK)
+        while (Serial.available())
         {
+            int c = Serial.read();
+            // 调用config对象的loop_config_uart函数，该函数用于解析读取到的配置数据，并将解析结果存储在result数组中
+            // config_result表示解析结果的状态
+            config_result = config.loop_config_uart(c, result);
+            if (config_result == CONFIG_PARSE_OK)
+            {
+                // 调用deal_command函数处理解析结果。
+                deal_command(result[0], result[1]);
+            }
             // 调用deal_command函数处理解析结果。
-            deal_command(result[0], result[1]);
-        }
-        // 调用deal_command函数处理解析结果。
-        else if (config_result == CONFIG_PARSE_ERROR)
-        {
-            Serial.print("$result=error parse\n");
+            else if (config_result == CONFIG_PARSE_ERROR)
+            {
+                Serial.print("$result=error parse\n");
+            }
         }
     }
     // 函数根据当前的状态执行不同的操作
@@ -486,6 +518,7 @@ void loop_fishbot_transport()
     // 当状态为AGENT_DISCONNECTED时，函数将销毁fishbot传输并将状态设置为WAITING_AGENT，表示等待MicroROS代理连接。
     // AGENT_DISCONNECTED状态下无法与MicroROS代理通信，需要重新连接
     case AGENT_DISCONNECTED:
+        reset_motor_targets();
         destory_fishbot_transport();
         state = WAITING_AGENT;
         break;
@@ -626,10 +659,14 @@ void callback_twist_subscription_(const void *msgin)
     static float target_motor_speed1, target_motor_speed2, target_motor_speed3, target_motor_speed4;
     kinematics.kinematic_inverse(msg->linear.x * 1000, msg->linear.y * 1000, msg->angular.z,
                                  target_motor_speed1, target_motor_speed2, target_motor_speed3, target_motor_speed4);
+    portENTER_CRITICAL(&cmd_vel_mux);
     pid_controller[0].update_target(target_motor_speed1);
     pid_controller[1].update_target(target_motor_speed2);
     pid_controller[2].update_target(target_motor_speed3);
     pid_controller[3].update_target(target_motor_speed4);
+    last_cmd_vel_time_ms = millis();
+    cmd_vel_active = true;
+    portEXIT_CRITICAL(&cmd_vel_mux);
 }
 
 void callback_config_service_(const void *req, void *res)

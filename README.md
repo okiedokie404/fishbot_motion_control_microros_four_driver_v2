@@ -3,7 +3,7 @@
 
 # 本程序及资料仅供参考学习使用，非授权禁止商用。
 
-配套运动控制板（可以在小鱼的店铺直接购买，性价比接地气，直达链接：[https://item.taobao.com/item.htm?id=695473143304](https://item.taobao.com/item.htm?id=695473143304)）：
+基於Fishbot mecanum wheel 舊版本v2最新firmware v2.0.9，進行bug修復和完善
 
 ## 配套开发教程
 
