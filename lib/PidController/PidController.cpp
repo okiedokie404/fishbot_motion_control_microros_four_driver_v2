@@ -10,8 +10,8 @@ float PidController::update(float control)
 {
     // 传入反馈值 control，计算出误差 error = 目标值 - 反馈值
     float error = target_ - control;
-    // 计算出本次误差与上一次误差的差值 derror
-    derror_ = error_last_ - error;
+    // 计算出本次误差与上一次误差的差值 derror = e(k) - e(k-1)
+    derror_ = error - error_last_;
     // 更新上一次误差值为当前误差值
     error_last_ = error;
 
@@ -51,6 +51,13 @@ void PidController::update_pid(float kp, float ki, float kd)
     kp_ = kp;
     ki_ = ki;
     kd_ = kd;
+}
+void PidController::reset_state()
+{
+    last_output_ = 0.0f;
+    error_sum_ = 0.0f;
+    derror_ = 0.0f;
+    error_last_ = 0.0f;
 }
 // 重置 PID 控制器的状态的函数
 void PidController::reset()

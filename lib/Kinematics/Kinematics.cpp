@@ -51,19 +51,24 @@ void Kinematics::set_kinematic_param(float wheel_distance)
 {
     wheel_distance_ = wheel_distance;
 }
-void Kinematics::set_kinematic_calib(float calib_mx, float calib_dx, float calib_myaw, float calib_dyaw)
+void Kinematics::set_kinematic_calib(float calib_mx, float calib_dx, float calib_myaw, float calib_dyaw, float calib_my)
 {
     calib_mx_ = calib_mx;
+    calib_my_ = calib_my;
     calib_dx_ = calib_dx;
     calib_myaw_ = calib_myaw;
     calib_dyaw_ = calib_dyaw;
 }
 void Kinematics::update_motor_ticks(uint64_t current_time, int32_t motor_tick1, int32_t motor_tick2, int32_t motor_tick3, int32_t motor_tick4)
 {
-    uint32_t dt = current_time - motor_param_[0].last_update_time;
+    uint64_t dt_us = current_time - motor_param_[0].last_update_time;
+    if (dt_us == 0)
+    {
+        return;
+    }
+    uint32_t dt = (uint32_t)dt_us;
     static int32_t dticks[4];
     static int32_t motor_ticks[4];
-    static int8_t index;
 
     motor_ticks[0] = motor_tick1;
     motor_ticks[1] = motor_tick2;
@@ -74,8 +79,9 @@ void Kinematics::update_motor_ticks(uint64_t current_time, int32_t motor_tick1, 
     {
         // ticks数量计算
         dticks[index] = motor_ticks[index] - motor_param_[index].last_encoder_tick;
-        // 轮子速度计算
-        motor_param_[index].motor_speed = dticks[index] * (motor_param_[index].speed_factor / dt);
+        // 轮子速度计算 (使用浮点避免 speed_factor / dt 截断误差与有符号/无符号隐式转换)
+        float speed_mm_s = ((float)dticks[index] * (float)motor_param_[index].speed_factor) / (float)dt;
+        motor_param_[index].motor_speed = (int16_t)roundf(speed_mm_s);
         motor_param_[index].last_encoder_tick = motor_ticks[index];
         motor_param_[index].last_update_time = current_time;
     }
@@ -87,7 +93,7 @@ void Kinematics::update_motor_ticks(uint64_t current_time, int32_t motor_tick1, 
 void Kinematics::update_bot_odom_(uint32_t dt)
 {
     static float linear_x_speed, linear_y_speed, angular_speed;
-    float dt_s = (float)(dt / 1000) / 1000;
+    float dt_s = (float)dt * 1e-6f;
     this->kinematic_forward(motor_param_[0].motor_speed,
                             motor_param_[1].motor_speed,
                             motor_param_[2].motor_speed,
@@ -96,12 +102,13 @@ void Kinematics::update_bot_odom_(uint32_t dt)
                             linear_y_speed,
                             angular_speed);
     odom_.angular_speed = angular_speed;
-    odom_.linear_x_speed = linear_x_speed / 1000; // /1000（mm/s 转 m/s）
-    odom_.linear_y_speed = linear_y_speed / 1000; // /1000（mm/s 转 m/s）
+    odom_.linear_x_speed = linear_x_speed / 1000.0f; // /1000（mm/s 转 m/s）
+    odom_.linear_y_speed = linear_y_speed / 1000.0f; // /1000（mm/s 转 m/s）
 
     if (motion_motion_ == MOTION_OMNIDIRECTIONAL)
     {
         odom_.linear_x_speed *= calib_mx_;
+        odom_.linear_y_speed *= calib_my_;
         odom_.angular_speed *= calib_myaw_;
     }
     else
@@ -109,9 +116,9 @@ void Kinematics::update_bot_odom_(uint32_t dt)
         odom_.linear_x_speed *= calib_dx_;
         odom_.angular_speed *= calib_dyaw_;
     }
-    /*更新x和y轴上移动的距离*/
-    odom_.x += odom_.linear_x_speed * cos(odom_.yaw) * dt_s + odom_.linear_y_speed * sin(odom_.yaw) * dt_s;
-    odom_.y += odom_.linear_y_speed * cos(odom_.yaw) * dt_s + odom_.linear_x_speed * sin(odom_.yaw) * dt_s;
+    /*更新x和y轴上移动的距离 (ROS 右手坐标系: vx*cos - vy*sin, vx*sin + vy*cos)*/
+    odom_.x += odom_.linear_x_speed * cos(odom_.yaw) * dt_s - odom_.linear_y_speed * sin(odom_.yaw) * dt_s;
+    odom_.y += odom_.linear_x_speed * sin(odom_.yaw) * dt_s + odom_.linear_y_speed * cos(odom_.yaw) * dt_s;
     odom_.yaw += odom_.angular_speed * dt_s;
     Kinematics::TransAngleInPI(odom_.yaw, odom_.yaw);
     // Serial.printf("odom(%f,%f)\n", odom_.x, odom_.y);

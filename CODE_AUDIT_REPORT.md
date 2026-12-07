@@ -11,15 +11,15 @@
 
 | # | Severity | Issue | Location | Verification Status |
 |---|----------|-------|----------|---------------------|
-| 1 | Critical | Serial micro-ROS mode steals its own UART bytes | `src/fishbot.cpp` | Confirmed (Fixed) |
-| 2 | Critical | No `cmd_vel` watchdog / timeout safety stop | `src/fishbot.cpp` | Confirmed (Fixed) |
-| 3 | Critical | Config key typo `"mspeed_facotr"` breaks runtime calibration | `src/fishbot_config.cpp` | Confirmed (Fixed) |
-| 4 | High | First boot defaults to `differential` instead of `mecanum` | `src/fishbot_config.cpp` | Confirmed |
-| 5 | High | `/fishbot_config` service only updates 2 of 4 PIDs & corrupts response | `src/fishbot.cpp` | Confirmed |
-| 6 | High | Integer truncation in odometry `dt_s` and wheel speed calculation | `lib/Kinematics/Kinematics.cpp` | Confirmed |
-| 7 | High | Wrong rotation sign in `odom_.x` for mecanum Y-axis strafing | `lib/Kinematics/Kinematics.cpp` | Confirmed |
-| 8 | Medium | Missing Y-axis odometry calibration in mecanum mode | `lib/Kinematics/Kinematics.cpp` | Confirmed |
-| 9 | High | PID derivative term has inverted sign & integral is not cleared on stop | `lib/PidController/PidController.cpp`, `src/fishbot.cpp` | Confirmed |
+| 1 | Critical | Serial micro-ROS mode steals its own UART bytes | `src/fishbot.cpp` | Confirmed (Fixed — Pass 1) |
+| 2 | Critical | No `cmd_vel` watchdog / timeout safety stop | `src/fishbot.cpp` | Confirmed (Fixed — Pass 1) |
+| 3 | Critical | Config key typo `"mspeed_facotr"` breaks runtime calibration | `src/fishbot_config.cpp` | Confirmed (Fixed — Pass 1) |
+| 4 | High | First boot defaults to `differential` instead of `mecanum` | `src/fishbot_config.cpp` | Confirmed (Fixed — Pass 2) |
+| 5 | High | `/fishbot_config` service only updates 2 of 4 PIDs & corrupts response | `src/fishbot.cpp` | Confirmed (Fixed — Pass 2) |
+| 6 | High | Integer truncation in odometry `dt_s` and wheel speed calculation | `lib/Kinematics/Kinematics.cpp` | Confirmed (Fixed — Pass 2) |
+| 7 | High | Wrong rotation sign in `odom_.x` for mecanum Y-axis strafing | `lib/Kinematics/Kinematics.cpp` | Confirmed (Fixed — Pass 2) |
+| 8 | Medium | Missing Y-axis odometry calibration in mecanum mode | `lib/Kinematics/Kinematics.cpp` | Confirmed (Fixed — Pass 2) |
+| 9 | High | PID derivative term has inverted sign & integral is not cleared on stop | `lib/PidController/PidController.cpp`, `src/fishbot.cpp` | Confirmed (Fixed — Pass 2) |
 | 10 | High | `imu` topic publishes raw deg/s and g instead of rad/s and m/s² | `lib/Imu/ImuDriver.cpp` | Confirmed |
 | 11 | Medium | I2C bus initialized twice, resetting OLED/IMU clock from 400 kHz to 100 kHz | `lib/Displays/fishbot_display.cpp`, `lib/Imu/ImuDriver.cpp` | Confirmed |
 | 12 | Low | `GPIO 2` toggled without `pinMode(2, OUTPUT)` | `src/fishbot.cpp` | Confirmed |
@@ -209,3 +209,20 @@
 * **Fragile `TransAngleInPI()`:** `lib/Kinematics/Kinematics.cpp#L17-L27` uses `if` instead of `while` (so angles outside `[-3π, 3π]` don't fully wrap) and does not initialize `out_angle = angle` if distinct variables are passed.
 * **Unused `FishBotDisplay::current_time` & `PidController::error_pre_`:** `updateCurrentTime()` (`lib/Displays/fishbot_display.cpp#L150`) stores `current_time`, which is never read (`updateDisplay()` uses `TimeLib` `hour()/minute()/second()` instead). `PidController::error_pre_` (`lib/PidController/PidController.h#L20`) is unused, and the default constructor leaves PID state members uninitialized unless globally allocated.
 * **Legacy `SYSTEM_EVENT_*` Wi-Fi enum names:** `WiFiEventCB()` (`src/fishbot.cpp#L68-L96`) uses `SYSTEM_EVENT_STA_*`, which are deprecated in newer Arduino-ESP32 cores (replaced by `ARDUINO_EVENT_WIFI_STA_*`).
+
+---
+
+## 7. Applied Fixes Log
+
+### First Fix Pass (Issues #1–#3)
+1. **Serial micro-ROS UART Stealing (`src/fishbot.cpp`):** Added `is_serial_transport` set in `setup_fishbot_transport()`, and gated the UART `$key=value` reader loop in `loop_fishbot_transport()` with `if (!is_serial_transport)` so micro-ROS retains exclusive access to `Serial` in `"serial"` mode.
+2. **`cmd_vel` Watchdog & Disconnect Stop (`include/fishbot_config.h`, `src/fishbot.cpp`):** Added `CONFIG_DEFAULT_ROS2_CMD_VEL_TIMEOUT_MS` (user-adjusted to `2000` ms), `cmd_vel_mux` spinlock around cross-core target updates, `reset_motor_targets()` on `AGENT_DISCONNECTED`, and automatic timeout zeroing in `loop_fishbot_control()`.
+3. **`mspeed_factor` Typo (`src/fishbot_config.cpp`):** Fixed `"mspeed_facotr"` → `"mspeed_factor"` in `FishBotConfig::init()` and updated `motor_param_mspeed_factor()` to read `"mspeed_factor"` first with fallback to legacy `"mspeed_facotr"`.
+
+### Second Fix Pass (Issues #4–#9)
+4. **Default Motion Mode Set to `mecanum` (`src/fishbot_config.cpp`):** Updated `FishBotConfig::init()` and `FishBotConfig::motion_mode()` fallback from `CONFIG_MOTION_MODE_DIFFERENTIAL` to `CONFIG_MOTION_MODE_MECANUM` (note: boards with existing NVS where `first_startup=false` retain their stored mode until changed via button/UART/service or NVS erase).
+5. **4-Wheel `/fishbot_config` PID Update & Safe Service Response (`src/fishbot.cpp`):** Updated `callback_config_service_()` to apply `pid_*` gains and `out_limit` across all 4 `pid_controller[0..3]` instances, copy `req_in->value.data` (instead of `req_in->key.data`) into `res_in->value.data` using `snprintf(..., capacity, ...)`, and update `res_in->key.size` and `res_in->value.size`.
+6. **Odometry & Wheel Speed Precision + `dt == 0` Guard (`lib/Kinematics/Kinematics.cpp`):** Added a `dt_us == 0` early return in `update_motor_ticks()`, switched wheel speed calculation to floating point with `roundf()` before casting to `int16_t`, and changed `dt_s` in `update_bot_odom_()` to `(float)dt * 1e-6f`.
+7. **Mecanum Strafing Rotation Sign (`lib/Kinematics/Kinematics.cpp`):** Fixed `odom_.x` integration in `update_bot_odom_()` to use `vx * cos(yaw) - vy * sin(yaw)` (and `odom_.y` to `vx * sin(yaw) + vy * cos(yaw)`).
+8. **Mecanum Y-Axis Odometry Calibration (`include/fishbot_config.h`, `src/fishbot_config.cpp`, `lib/Kinematics/Kinematics.h`, `lib/Kinematics/Kinematics.cpp`, `src/fishbot.cpp`):** Added `CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_MY` (`"1.0"`), NVS key `"calib_my"`, `kinematics_calib_my()`, `$calib_my=` in `config_str()`, optional `calib_my = 1.0f` parameter on `Kinematics::set_kinematic_calib()`, and applied `calib_my_` to `odom_.linear_y_speed` in `MOTION_OMNIDIRECTIONAL` mode.
+9. **PID Derivative Sign & Integral Reset on Stop (`lib/PidController/PidController.h`, `lib/PidController/PidController.cpp`, `src/fishbot.cpp`):** Fixed `derror_ = error - error_last_`, initialized `PidController` member defaults, added `PidController::reset_state()` (clearing `error_sum_`, `derror_`, `error_last_`, `last_output_` without wiping gains/limits), and called `pid_controller[index].reset_state()` in `loop_fishbot_control()` when `target_ == 0`.

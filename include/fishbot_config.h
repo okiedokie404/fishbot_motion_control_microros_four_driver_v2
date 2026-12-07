@@ -44,6 +44,7 @@
 #define CONFIG_DEFAULT_MOTOR_PARAM_DSPEED_FACTOR "103.133"
 //-------------------------------------默认轮距----------------------------------------------
 #define CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_MX "1.0"   // 里程计校准麦轮X
+#define CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_MY "1.0"   // 里程计校准麦轮Y
 #define CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_DX "1.24"  // 里程计校准差速轮X
 #define CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_MYAW "1.22" // 校准麦轮角度
 #define CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_DYAW "1.0" // 校准差速轮角度
@@ -123,6 +124,7 @@ public:
     float kinematics_wheel_distance_b();
     // 校准参数
     float kinematics_calib_mx();   // 里程计校准麦轮X
+    float kinematics_calib_my();   // 里程计校准麦轮Y
     float kinematics_calib_dx();   //  里程计校准差速轮X
     float kinematics_calib_myaw(); // 校准麦轮角度
     float kinematics_calib_dyaw(); //  校准差速轮角度

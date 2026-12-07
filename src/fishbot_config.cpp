@@ -21,7 +21,7 @@ void FishBotConfig::init(String namespace_)
         preferences.putString("wifi_ssid", CONFIG_DEFAULT_WIFI_STA_SSID);
         preferences.putString("wifi_pswd", CONFIG_DEFAULT_WIFI_STA_PSWK);
 
-        preferences.putString("motion", CONFIG_MOTION_MODE_DIFFERENTIAL);
+        preferences.putString("motion", CONFIG_MOTION_MODE_MECANUM);
 
         preferences.putString("microros_mode", CONFIG_DEFAULT_TRANSPORT_MODE);
         preferences.putString("udpserver_ip", CONFIG_DEFAULT_TRANSPORT_MODE_WIFI_SERVER_IP);
@@ -44,6 +44,7 @@ void FishBotConfig::init(String namespace_)
         preferences.putString("dspeed_factor", CONFIG_DEFAULT_MOTOR_PARAM_DSPEED_FACTOR);
         preferences.putString("mspeed_factor", CONFIG_DEFAULT_MOTOR_PARAM_MSPEED_FACTOR);
         preferences.putString("calib_mx", CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_MX);
+        preferences.putString("calib_my", CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_MY);
         preferences.putString("calib_dx", CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_DX);
         preferences.putString("calib_myaw", CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_MYAW);
         preferences.putString("calib_dyaw", CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_DYAW);
@@ -117,6 +118,8 @@ String FishBotConfig::config_str()
     config.concat(motor_param_mspeed_factor());
     config.concat("\n$calib_mx=");
     config.concat(kinematics_calib_mx());
+    config.concat("\n$calib_my=");
+    config.concat(kinematics_calib_my());
     config.concat("\n$calib_dx=");
     config.concat(kinematics_calib_dx());
     config.concat("\n$calib_myaw=");
@@ -263,6 +266,10 @@ float FishBotConfig::kinematics_calib_mx()
 {
     return preferences.getString("calib_mx", CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_MX).toFloat();
 }
+float FishBotConfig::kinematics_calib_my()
+{
+    return preferences.getString("calib_my", CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_MY).toFloat();
+}
 float FishBotConfig::kinematics_calib_dx()
 {
     return preferences.getString("calib_dx", CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_DX).toFloat();
@@ -293,7 +300,7 @@ float FishBotConfig::kinematics_pid_out_limit()
 }
 String FishBotConfig::motion_mode()
 {
-    return preferences.getString("motion", CONFIG_MOTION_MODE_DIFFERENTIAL);
+    return preferences.getString("motion", CONFIG_MOTION_MODE_MECANUM);
 }
 /**
  * @brief
@@ -344,7 +351,11 @@ int8_t FishBotConfig::loop_config_uart(int c, char result[][32])
         index = 0;
         return split_str(line, result);
     }
-    else if (c > 0 && c < 127)
+    else if (c == '\r')
+    {
+        return CONFIG_PARSE_NODATA;
+    }
+    else if (c > 0 && c < 127 && index < (int)sizeof(line) - 1)
     {
         line[index] = c;
         ++index;

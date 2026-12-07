@@ -7,23 +7,24 @@ public:
     PidController(float kp, float ki, float kd) ;
 
 public:
-    float target_;
-    float out_mix_;
-    float out_max_;
-    float kp_;
-    float ki_;
-    float kd_;
-    float last_output_;
+    float target_{0.0f};
+    float out_mix_{0.0f};
+    float out_max_{0.0f};
+    float kp_{0.0f};
+    float ki_{0.0f};
+    float kd_{0.0f};
+    float last_output_{0.0f};
     // pid
-    float error_sum_;
-    float derror_;
-    float error_pre_;
-    float error_last_;
+    float error_sum_{0.0f};
+    float derror_{0.0f};
+    float error_pre_{0.0f};
+    float error_last_{0.0f};
     float intergral_up_ = 2500;
 
 public:
     float update(float control);
     void reset();
+    void reset_state();
     void update_pid(float kp, float ki, float kd);
     void update_target(float target);
     void out_limit(float out_mix, float out_max);

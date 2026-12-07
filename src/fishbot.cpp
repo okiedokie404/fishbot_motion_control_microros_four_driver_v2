@@ -201,7 +201,7 @@ bool setup_fishbot()
         kinematics.set_motor_param(i, (config.motion_mode() == CONFIG_MOTION_MODE_MECANUM ? config.motor_param_mspeed_factor() : config.motor_param_dspeed_factor()) * 1000);
     }
     // 4.设置运动学参数
-    kinematics.set_kinematic_calib(config.kinematics_calib_mx(), config.kinematics_calib_dx(), config.kinematics_calib_myaw(), config.kinematics_calib_dyaw());
+    kinematics.set_kinematic_calib(config.kinematics_calib_mx(), config.kinematics_calib_dx(), config.kinematics_calib_myaw(), config.kinematics_calib_dyaw(), config.kinematics_calib_my());
     kinematics.set_motion_model(config.motion_mode() == CONFIG_MOTION_MODE_MECANUM ? MOTION_OMNIDIRECTIONAL : MOTION_DIFFERENTIAL_DRIVE);
     kinematics.set_kinematic_param(config.kinematics_wheel_distance());
     kinematics.set_kinematic_param(config.kinematics_wheel_distance_a(), config.kinematics_wheel_distance_b());
@@ -211,6 +211,18 @@ bool setup_fishbot()
     analogSetAttenuation(ADC_11db);
     battery_voltage = 5.02 * ((float)analogReadMilliVolts(14) * 1e-3);
     return true;
+}
+
+static void apply_motion_mode(const String &mode)
+{
+    bool is_mecanum = (mode == CONFIG_MOTION_MODE_MECANUM);
+    float factor = (is_mecanum ? config.motor_param_mspeed_factor() : config.motor_param_dspeed_factor()) * 1000.0f;
+    for (int i = 0; i < 4; i++)
+    {
+        kinematics.set_motor_param(i, factor);
+    }
+    kinematics.set_motion_model(is_mecanum ? MOTION_OMNIDIRECTIONAL : MOTION_DIFFERENTIAL_DRIVE);
+    display.updateMotionMode(mode);
 }
 
 static void deal_command(char key[32], char value[32])
@@ -267,6 +279,10 @@ static void deal_command(char key[32], char value[32])
         String recv_value(value);
         // 调用 "config.config" 方法，将 "recv_key" 和 "recv_value" 作为参数传递给它，将它们存储到当前配置中
         config.config(recv_key, recv_value);
+        if (recv_key == "motion")
+        {
+            apply_motion_mode(recv_value);
+        }
         Serial.print("$result=ok\n");
     }
 }
@@ -398,9 +414,10 @@ void loop_fishbot_control()
     portEXIT_CRITICAL(&cmd_vel_mux);
     for (index = 0; index < 4; index++)
     {
-        // 目标速度为0时停止控制，解决 #https://fishros.org.cn/forum/topic/1372 问题
+        // 目标速度为0时停止控制并清除积分状态，解决 #https://fishros.org.cn/forum/topic/1372 问题
         if (pid_controller[index].target_ == 0)
         {
+            pid_controller[index].reset_state();
             out_motor_speed[index] = 0;
         }
         else
@@ -432,25 +449,41 @@ void loop_fishbot_transport()
 {
     static char result[10][32];
     static int config_result; // 用于存储解析配置数据的结果
-    // 仅在非 Serial micro-ROS 模式下读取串口配置，避免与 micro-ROS 争抢 UART 数据
-    if (!is_serial_transport)
+    static bool uart_cmd_in_progress = false;
+    // Serial 模式下仅在未连接 Agent 且首字节为 '$' 时解析配置命令，避免吞掉 micro-ROS 二进制帧
+    while (Serial.available())
     {
-        while (Serial.available())
+        if (is_serial_transport)
         {
-            int c = Serial.read();
-            // 调用config对象的loop_config_uart函数，该函数用于解析读取到的配置数据，并将解析结果存储在result数组中
-            // config_result表示解析结果的状态
-            config_result = config.loop_config_uart(c, result);
-            if (config_result == CONFIG_PARSE_OK)
+            if (state == AGENT_CONNECTED)
             {
-                // 调用deal_command函数处理解析结果。
-                deal_command(result[0], result[1]);
+                uart_cmd_in_progress = false;
+                break;
             }
+            if (!uart_cmd_in_progress)
+            {
+                if (Serial.peek() != '$')
+                {
+                    break;
+                }
+                uart_cmd_in_progress = true;
+            }
+        }
+        int c = Serial.read();
+        // 调用config对象的loop_config_uart函数，该函数用于解析读取到的配置数据，并将解析结果存储在result数组中
+        // config_result表示解析结果的状态
+        config_result = config.loop_config_uart(c, result);
+        if (config_result == CONFIG_PARSE_OK)
+        {
+            uart_cmd_in_progress = false;
             // 调用deal_command函数处理解析结果。
-            else if (config_result == CONFIG_PARSE_ERROR)
-            {
-                Serial.print("$result=error parse\n");
-            }
+            deal_command(result[0], result[1]);
+        }
+        // 调用deal_command函数处理解析结果。
+        else if (config_result == CONFIG_PARSE_ERROR)
+        {
+            uart_cmd_in_progress = false;
+            Serial.print("$result=error parse\n");
         }
     }
     // 函数根据当前的状态执行不同的操作
@@ -677,13 +710,22 @@ void callback_config_service_(const void *req, void *res)
     String recv_value(req_in->value.data);
     fishlog_debug("fishbot", "recv service key=%s,value=%s\n", req_in->key.data, req_in->value.data);
     config.config(recv_key, recv_value);
+    if (recv_key.equalsIgnoreCase("motion"))
+    {
+        apply_motion_mode(recv_value);
+    }
     // PID相关配置
     if (recv_key.startsWith("pid_"))
     {
-        pid_controller[0].update_pid(config.kinematics_pid_kp(), config.kinematics_pid_ki(), config.kinematics_pid_kd());
-        pid_controller[1].update_pid(config.kinematics_pid_kp(), config.kinematics_pid_ki(), config.kinematics_pid_kd());
-        pid_controller[0].out_limit(-config.kinematics_pid_out_limit(), config.kinematics_pid_out_limit());
-        pid_controller[1].out_limit(-config.kinematics_pid_out_limit(), config.kinematics_pid_out_limit());
+        float kp = config.kinematics_pid_kp();
+        float ki = config.kinematics_pid_ki();
+        float kd = config.kinematics_pid_kd();
+        float limit = config.kinematics_pid_out_limit();
+        for (int i = 0; i < 4; i++)
+        {
+            pid_controller[i].update_pid(kp, ki, kd);
+            pid_controller[i].out_limit(-limit, limit);
+        }
     }
     // 系统相关配置
     if (recv_key.equalsIgnoreCase("system"))
@@ -696,6 +738,8 @@ void callback_config_service_(const void *req, void *res)
         }
     }
     fishlog_debug("fishbot", "current_str:%s", config.config_str().c_str());
-    sprintf(res_in->key.data, "%s", req_in->key.data);
-    sprintf(res_in->value.data, "%s", req_in->key.data);
+    snprintf(res_in->key.data, res_in->key.capacity, "%s", req_in->key.data ? req_in->key.data : "");
+    res_in->key.size = strlen(res_in->key.data);
+    snprintf(res_in->value.data, res_in->value.capacity, "%s", req_in->value.data ? req_in->value.data : "");
+    res_in->value.size = strlen(res_in->value.data);
 }
