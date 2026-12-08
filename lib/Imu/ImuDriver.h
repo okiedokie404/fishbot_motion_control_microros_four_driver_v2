@@ -45,12 +45,13 @@ public:
     /**
      * @brief 初始化MPU6050
      *
-     * @param sda 引脚编号，18
-     * @param scl 引脚编号，19
+     * @param sda 引脚编号（< 0 表示复用已初始化的 Wire 总线）
+     * @param scl 引脚编号（< 0 表示复用已初始化的 Wire 总线）
+     * @param frequency I2C 总线时钟频率（Hz），默认 400 kHz
      * @return true
      * @return false
      */
-    bool begin(int sda, int scl);
+    bool begin(int sda = -1, int scl = -1, uint32_t frequency = 400000UL);
 
     /**
      * @brief 

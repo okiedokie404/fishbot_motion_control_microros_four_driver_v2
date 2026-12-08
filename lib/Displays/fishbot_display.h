@@ -14,6 +14,8 @@
 #include <Adafruit_GFX.h>     // 加载Adafruit_GFX库
 #include <Adafruit_SSD1306.h> // 加载Adafruit_SSD1306库
 #include <TimeLib.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 enum fishbot_wifi_status_t
 {
@@ -51,6 +53,10 @@ private:
     String wifi_server_ip_;
     String wifi_info_ = "wait connect";
     fishbot_wifi_status_t wifi_status_ = FISHBOT_WIFI_STATUS_WAIT_CONNECT;
+    SemaphoreHandle_t mutex_ = nullptr;
+
+    void lock_();
+    void unlock_();
 
 public:
     void init();

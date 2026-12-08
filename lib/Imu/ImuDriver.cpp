@@ -13,14 +13,18 @@ ImuDriver::ImuDriver(MPU6050 &mpu)
 /**
  * @brief 初始化MPU6050
  *
- * @param sda 引脚编号，18
- * @param scl 引脚编号，19
+ * @param sda 引脚编号（< 0 表示复用已初始化的 Wire 总线）
+ * @param scl 引脚编号（< 0 表示复用已初始化的 Wire 总线）
+ * @param frequency I2C 总线时钟频率（Hz）
  * @return true
  * @return false
  */
-bool ImuDriver::begin(int sda, int scl)
+bool ImuDriver::begin(int sda, int scl, uint32_t frequency)
 {
-    Wire.begin(sda, scl);
+    if (sda >= 0 && scl >= 0)
+    {
+        Wire.begin(sda, scl, frequency);
+    }
     byte status = mpu_->begin();
     if (status != 0)
     {
@@ -84,17 +88,19 @@ void ImuDriver::Euler2Quaternion(float roll, float pitch, float yaw, quaternion_
  */
 void ImuDriver::getImuDriverData(imu_t &imu)
 {
-    imu.angular_velocity.x = mpu_->getGyroX();
-    imu.angular_velocity.y = mpu_->getGyroY();
-    imu.angular_velocity.z = mpu_->getGyroZ();
+    static constexpr float kGravityMps2 = 9.80665f;
 
-    imu.linear_acceleration.x = mpu_->getAccX();
-    imu.linear_acceleration.y = mpu_->getAccY();
-    imu.linear_acceleration.z = mpu_->getAccZ();
+    imu.angular_velocity.x = mpu_->getGyroX() / RAD_2_DEG;
+    imu.angular_velocity.y = mpu_->getGyroY() / RAD_2_DEG;
+    imu.angular_velocity.z = mpu_->getGyroZ() / RAD_2_DEG;
 
-    imu.orientation_euler.x = (mpu_->getAngleX()/RAD_2_DEG);
-    imu.orientation_euler.y = (mpu_->getAngleY()/RAD_2_DEG);
-    imu.orientation_euler.z = (mpu_->getAngleZ()/RAD_2_DEG);
+    imu.linear_acceleration.x = mpu_->getAccX() * kGravityMps2;
+    imu.linear_acceleration.y = mpu_->getAccY() * kGravityMps2;
+    imu.linear_acceleration.z = mpu_->getAccZ() * kGravityMps2;
+
+    imu.orientation_euler.x = (mpu_->getAngleX() / RAD_2_DEG);
+    imu.orientation_euler.y = (mpu_->getAngleY() / RAD_2_DEG);
+    imu.orientation_euler.z = (mpu_->getAngleZ() / RAD_2_DEG);
 
     Euler2Quaternion(imu.orientation_euler.x, imu.orientation_euler.y, imu.orientation_euler.z,
                      imu.orientation);

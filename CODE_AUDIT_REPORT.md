@@ -20,12 +20,12 @@
 | 7 | High | Wrong rotation sign in `odom_.x` for mecanum Y-axis strafing | `lib/Kinematics/Kinematics.cpp` | Confirmed (Fixed — Pass 2) |
 | 8 | Medium | Missing Y-axis odometry calibration in mecanum mode | `lib/Kinematics/Kinematics.cpp` | Confirmed (Fixed — Pass 2) |
 | 9 | High | PID derivative term has inverted sign & integral is not cleared on stop | `lib/PidController/PidController.cpp`, `src/fishbot.cpp` | Confirmed (Fixed — Pass 2) |
-| 10 | High | `imu` topic publishes raw deg/s and g instead of rad/s and m/s² | `lib/Imu/ImuDriver.cpp` | Confirmed |
-| 11 | Medium | I2C bus initialized twice, resetting OLED/IMU clock from 400 kHz to 100 kHz | `lib/Displays/fishbot_display.cpp`, `lib/Imu/ImuDriver.cpp` | Confirmed |
-| 12 | Low | `GPIO 2` toggled without `pinMode(2, OUTPUT)` | `src/fishbot.cpp` | Confirmed |
-| 13 | High | `imu_publisher` leaked on micro-ROS disconnect/reconnect | `src/fishbot.cpp` | Confirmed |
-| 14 | High | Unsynchronized cross-core access between Core 0 and Core 1 | `src/main.cpp`, `src/fishbot.cpp` | Confirmed |
-| 15 | Medium | Unbounded UART config parser buffers & `\r\n` trailing carriage return | `src/fishbot_config.cpp` | Confirmed |
+| 10 | High | `imu` topic publishes raw deg/s and g instead of rad/s and m/s² | `lib/Imu/ImuDriver.cpp` | Confirmed (Fixed — Pass 3) |
+| 11 | Medium | I2C bus initialized twice, resetting OLED/IMU clock from 400 kHz to 100 kHz | `lib/Displays/fishbot_display.cpp`, `lib/Imu/ImuDriver.cpp` | Confirmed (Fixed — Pass 3) |
+| 12 | Low | `GPIO 2` toggled without `pinMode(2, OUTPUT)` | `src/fishbot.cpp` | Confirmed (Fixed — Pass 3) |
+| 13 | High | `imu_publisher` leaked on micro-ROS disconnect/reconnect | `src/fishbot.cpp` | Confirmed (Fixed — Pass 3) |
+| 14 | High | Unsynchronized cross-core access between Core 0 and Core 1 | `src/main.cpp`, `src/fishbot.cpp`, `lib/Displays/fishbot_display.cpp` | Confirmed (Fixed — Pass 3) |
+| 15 | Medium | Unbounded UART config parser buffers & `\r\n` trailing carriage return | `src/fishbot_config.cpp` | Confirmed (Fixed — Pass 3) |
 | 16 | Low | Half-wired / dead config, UI, and utility code | Multiple files | Confirmed |
 
 ---
@@ -226,3 +226,11 @@
 7. **Mecanum Strafing Rotation Sign (`lib/Kinematics/Kinematics.cpp`):** Fixed `odom_.x` integration in `update_bot_odom_()` to use `vx * cos(yaw) - vy * sin(yaw)` (and `odom_.y` to `vx * sin(yaw) + vy * cos(yaw)`).
 8. **Mecanum Y-Axis Odometry Calibration (`include/fishbot_config.h`, `src/fishbot_config.cpp`, `lib/Kinematics/Kinematics.h`, `lib/Kinematics/Kinematics.cpp`, `src/fishbot.cpp`):** Added `CONFIG_DEFAULT_KINEMATIC_ODOM_CALIB_MY` (`"1.0"`), NVS key `"calib_my"`, `kinematics_calib_my()`, `$calib_my=` in `config_str()`, optional `calib_my = 1.0f` parameter on `Kinematics::set_kinematic_calib()`, and applied `calib_my_` to `odom_.linear_y_speed` in `MOTION_OMNIDIRECTIONAL` mode.
 9. **PID Derivative Sign & Integral Reset on Stop (`lib/PidController/PidController.h`, `lib/PidController/PidController.cpp`, `src/fishbot.cpp`):** Fixed `derror_ = error - error_last_`, initialized `PidController` member defaults, added `PidController::reset_state()` (clearing `error_sum_`, `derror_`, `error_last_`, `last_output_` without wiping gains/limits), and called `pid_controller[index].reset_state()` in `loop_fishbot_control()` when `target_ == 0`.
+
+### Third Fix Pass (Issues #10–#15)
+10. **IMU Units Converted to `rad/s` and `m/s²` (`lib/Imu/ImuDriver.cpp`):** Updated `ImuDriver::getImuDriverData()` to divide `mpu_->getGyroX/Y/Z()` by `RAD_2_DEG` (`deg/s` → `rad/s`) and multiply `mpu_->getAccX/Y/Z()` by `9.80665f` (`g` → `m/s²`).
+11. **Single 400 kHz I2C Initialization (`lib/Displays/fishbot_display.cpp`, `lib/Imu/ImuDriver.h`, `lib/Imu/ImuDriver.cpp`, `src/fishbot.cpp`):** Configured `Adafruit_SSD1306` with `clkDuring = 400000UL`, `clkAfter = 400000UL`, and `periphBegin = false` so `Adafruit_SSD1306` does not re-call `Wire.begin()` or reset the bus back to 100 kHz after OLED refreshes; updated `ImuDriver::begin()` to default to `sda = -1, scl = -1, frequency = 400000UL` and skip `Wire.begin()` when called as `imu.begin()` in `setup_fishbot()`.
+12. **`GPIO 2` Configured as Output (`src/fishbot.cpp`):** Added `pinMode(2, OUTPUT)` in `setup_fishbot()` so the `WAITING_AGENT` LED toggle works on ESP32-S3.
+13. **`imu_publisher` Finalized on Disconnect (`src/fishbot.cpp`):** Added `RCSOFTCHECK(rcl_publisher_fini(&imu_publisher, &node))` in `destory_fishbot_transport()` so reconnect cycles do not leak `rmw_microxrcedds` publisher handles.
+14. **Cross-Core Synchronization (`src/fishbot.cpp`, `lib/Displays/fishbot_display.h`, `lib/Displays/fishbot_display.cpp`):** Protected `pid_controller[4]` (including `deal_command()` and `callback_config_service_()` gain/limit updates) under `cmd_vel_mux`; protected `kinematics` across Core 0 and Core 1 with `kinematics_mutex`; switched IMU sharing to a Core 1 snapshot (`imu.update()` + `getImuDriverData()` on Core 1, copied under `imu_mux` for Core 0 publishing); made `wifi_status` `std::atomic`; and added `FishBotDisplay::mutex_` with snapshot-then-render in `updateDisplay()` / `updateStartupInfo()` so `String` members are never mutated concurrently with OLED rendering.
+15. **Bounded UART Config Parser (`src/fishbot_config.cpp`):** Added `line_overflow` tracking in `loop_config_uart()` (rejecting oversized lines as `CONFIG_PARSE_ERROR` on `\n` instead of parsing truncated commands) alongside `\r` skipping, and enforced `count < 1` (single `=`), `temp_index < 31`, and non-empty key checks in `split_str()` to prevent out-of-bounds writes into `result[][32]`.

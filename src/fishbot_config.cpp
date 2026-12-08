@@ -310,7 +310,7 @@ String FishBotConfig::motion_mode()
  */
 int8_t FishBotConfig::split_str(const char *line, char result[][32])
 {
-    if (line[0] != '$')
+    if (line == nullptr || line[0] != '$')
         return CONFIG_PARSE_ERROR;
     uint16_t index = 0;
     uint16_t count = 0;
@@ -319,15 +319,23 @@ int8_t FishBotConfig::split_str(const char *line, char result[][32])
     {
         if (line[index] == '=')
         {
-            result[count++][temp_index++] = '\0';
+            if (count >= 1)
+            {
+                return CONFIG_PARSE_ERROR;
+            }
+            result[count++][temp_index] = '\0';
             temp_index = 0;
             continue;
         }
+        if (temp_index >= 31)
+        {
+            return CONFIG_PARSE_ERROR;
+        }
         result[count][temp_index++] = line[index];
     }
-    result[count][temp_index++] = '\0';
+    result[count][temp_index] = '\0';
 
-    if (count != 1)
+    if (count != 1 || result[0][0] == '\0')
     {
         return CONFIG_PARSE_ERROR;
     }
@@ -345,8 +353,15 @@ int8_t FishBotConfig::loop_config_uart(int c, char result[][32])
 {
     static char line[512];
     static int index = 0;
+    static bool line_overflow = false;
     if (c == '\n')
     {
+        if (line_overflow)
+        {
+            index = 0;
+            line_overflow = false;
+            return CONFIG_PARSE_ERROR;
+        }
         line[index] = '\0';
         index = 0;
         return split_str(line, result);
@@ -355,10 +370,17 @@ int8_t FishBotConfig::loop_config_uart(int c, char result[][32])
     {
         return CONFIG_PARSE_NODATA;
     }
-    else if (c > 0 && c < 127 && index < (int)sizeof(line) - 1)
+    else if (c > 0 && c < 127)
     {
-        line[index] = c;
-        ++index;
+        if (index < (int)sizeof(line) - 1)
+        {
+            line[index] = c;
+            ++index;
+        }
+        else
+        {
+            line_overflow = true;
+        }
     }
     return CONFIG_PARSE_NODATA;
 }

@@ -9,6 +9,9 @@
  *
  */
 #include "fishbot.h"
+#include <atomic>
+#include <freertos/FreeRTOS.h>
+#include <freertos/semphr.h>
 
 /*==================MicroROS消息============================*/
 geometry_msgs__msg__Twist twist_msg; // 机器人的速度控制指令
@@ -40,7 +43,7 @@ enum states
     AGENT_CONNECTED,
     AGENT_DISCONNECTED
 } state;                           // 定义了一个枚举类型 states，用于表示机器人当前的状态
-fishbot_wifi_status_t wifi_status; // 创建WIFI状态存储
+std::atomic<fishbot_wifi_status_t> wifi_status{FISHBOT_WIFI_STATUS_WAIT_CONNECT}; // 创建WIFI状态存储
 
 /*========================FishBot控制相关====================*/
 // Stream *microros_serial;         // Serial 模式下microros使用的串口指针
@@ -58,8 +61,26 @@ imu_t imu_data;                  // IMU 数据对象
 
 static bool is_serial_transport = false;
 static portMUX_TYPE cmd_vel_mux = portMUX_INITIALIZER_UNLOCKED;
+static portMUX_TYPE imu_mux = portMUX_INITIALIZER_UNLOCKED;
+static SemaphoreHandle_t kinematics_mutex = nullptr;
 static uint32_t last_cmd_vel_time_ms = 0;
 static bool cmd_vel_active = false;
+
+static void lock_kinematics()
+{
+    if (kinematics_mutex != nullptr)
+    {
+        xSemaphoreTake(kinematics_mutex, portMAX_DELAY);
+    }
+}
+
+static void unlock_kinematics()
+{
+    if (kinematics_mutex != nullptr)
+    {
+        xSemaphoreGive(kinematics_mutex);
+    }
+}
 
 static void reset_motor_targets_locked()
 {
@@ -170,6 +191,8 @@ bool setup_fishbot()
     Serial.println(config.config_str());
     // 初始化LED
     pinMode(48, OUTPUT);
+    pinMode(2, OUTPUT);
+    kinematics_mutex = xSemaphoreCreateMutex();
     // 初始化显示
     display.updateVersionCode(VERSION_CODE);
     display.init();
@@ -181,8 +204,16 @@ bool setup_fishbot()
     button.attachDoubleClick(doubleClick);
     button.attachClick(oneClick);
     button.attachLongPressStop(longPressClick);
-    // 初始化IMU
-    imu.begin(12, 13);
+    // 初始化IMU（复用 display.init() 已初始化的 400kHz I2C 总线）
+    imu.begin();
+    if (imu.isEnable())
+    {
+        imu_t initial_imu;
+        imu.getImuDriverData(initial_imu);
+        portENTER_CRITICAL(&imu_mux);
+        imu_data = initial_imu;
+        portEXIT_CRITICAL(&imu_mux);
+    }
     // 2.设置IO 电机&编码器
     motor.attachMotor(0, 5, 4);
     motor.attachMotor(1, 15, 16);
@@ -217,11 +248,13 @@ static void apply_motion_mode(const String &mode)
 {
     bool is_mecanum = (mode == CONFIG_MOTION_MODE_MECANUM);
     float factor = (is_mecanum ? config.motor_param_mspeed_factor() : config.motor_param_dspeed_factor()) * 1000.0f;
+    lock_kinematics();
     for (int i = 0; i < 4; i++)
     {
         kinematics.set_motor_param(i, factor);
     }
     kinematics.set_motion_model(is_mecanum ? MOTION_OMNIDIRECTIONAL : MOTION_DIFFERENTIAL_DRIVE);
+    unlock_kinematics();
     display.updateMotionMode(mode);
 }
 
@@ -252,26 +285,38 @@ static void deal_command(char key[32], char value[32])
         if (strcmp(key, "pid_kp") == 0)
         {
             float kp = atof(value);
+            float ki = config.kinematics_pid_ki();
+            float kd = config.kinematics_pid_kd();
+            portENTER_CRITICAL(&cmd_vel_mux);
             for (size_t i = 0; i < 4; i++)
             {
-                pid_controller[i].update_pid(kp, config.kinematics_pid_ki(), config.kinematics_pid_kd());
+                pid_controller[i].update_pid(kp, ki, kd);
             }
+            portEXIT_CRITICAL(&cmd_vel_mux);
         }
         else if (strcmp(key, "pid_ki") == 0)
         {
+            float kp = config.kinematics_pid_kp();
             float ki = atof(value);
+            float kd = config.kinematics_pid_kd();
+            portENTER_CRITICAL(&cmd_vel_mux);
             for (size_t i = 0; i < 4; i++)
             {
-                pid_controller[i].update_pid(config.kinematics_pid_kp(), ki, config.kinematics_pid_kd());
+                pid_controller[i].update_pid(kp, ki, kd);
             }
+            portEXIT_CRITICAL(&cmd_vel_mux);
         }
         else if (strcmp(key, "pid_kd") == 0)
         {
+            float kp = config.kinematics_pid_kp();
+            float ki = config.kinematics_pid_ki();
             float kd = atof(value);
+            portENTER_CRITICAL(&cmd_vel_mux);
             for (size_t i = 0; i < 4; i++)
             {
-                pid_controller[i].update_pid(config.kinematics_pid_kp(), config.kinematics_pid_ki(), kd);
+                pid_controller[i].update_pid(kp, ki, kd);
             }
+            portEXIT_CRITICAL(&cmd_vel_mux);
         }
         // 创建两个 String 对象 "recv_key" 和 "recv_value"
         // 并将传入的 "key" 和 "value" 分别作为参数来初始化这两个对象。
@@ -385,6 +430,7 @@ bool destory_fishbot_transport()
     // RCSOFTCHECK 是一个宏定义，用于检查执行函数的返回值是否出错，如果出错，则会打印错误信息并退出程序。
     // 用于销毁一个 ROS 2 发布者（Publisher）
     RCSOFTCHECK(rcl_publisher_fini(&odom_publisher, &node));
+    RCSOFTCHECK(rcl_publisher_fini(&imu_publisher, &node));
     // 用于销毁一个 ROS 2 订阅者（Subscriber）
     RCSOFTCHECK(rcl_subscription_fini(&twist_subscriber, &node));
     // 用于销毁一个 ROS 2 服务（Service）
@@ -403,15 +449,22 @@ bool destory_fishbot_transport()
 void loop_fishbot_control()
 {
     static float out_motor_speed[4];
-    static uint64_t last_update_info_time = millis();
+    static float current_motor_speed[4];
     static uint8_t index = 0;
+
+    lock_kinematics();
     kinematics.update_motor_ticks(micros(), encoders[0].getTicks(), encoders[1].getTicks(), encoders[2].getTicks(), encoders[3].getTicks());
+    for (index = 0; index < 4; index++)
+    {
+        current_motor_speed[index] = kinematics.motor_speed(index);
+    }
+    unlock_kinematics();
+
     portENTER_CRITICAL(&cmd_vel_mux);
     if (cmd_vel_active && ((uint32_t)(millis() - last_cmd_vel_time_ms) > CONFIG_DEFAULT_ROS2_CMD_VEL_TIMEOUT_MS))
     {
         reset_motor_targets_locked();
     }
-    portEXIT_CRITICAL(&cmd_vel_mux);
     for (index = 0; index < 4; index++)
     {
         // 目标速度为0时停止控制并清除积分状态，解决 #https://fishros.org.cn/forum/topic/1372 问题
@@ -423,8 +476,13 @@ void loop_fishbot_control()
         else
         {
             // 使用 pid_controller 控制器对电机速度进行 PID 控制
-            out_motor_speed[index] = pid_controller[index].update(kinematics.motor_speed(index));
+            out_motor_speed[index] = pid_controller[index].update(current_motor_speed[index]);
         }
+    }
+    portEXIT_CRITICAL(&cmd_vel_mux);
+
+    for (index = 0; index < 4; index++)
+    {
         // 将 PID 控制器的输出值作为电机的目标速度进行控制
         motor.updateMotorSpeed(index, out_motor_speed[index]);
     }
@@ -442,7 +500,15 @@ void loop_fishbot_control()
     display.updateDisplay();
     // 用于处理按钮事件等操作
     button.tick();
-    imu.update();
+    if (imu.isEnable())
+    {
+        imu.update();
+        imu_t latest_imu;
+        imu.getImuDriverData(latest_imu);
+        portENTER_CRITICAL(&imu_mux);
+        imu_data = latest_imu;
+        portEXIT_CRITICAL(&imu_mux);
+    }
 }
 
 void loop_fishbot_transport()
@@ -640,7 +706,9 @@ void callback_sensor_publisher_timer_(rcl_timer_t *timer, int64_t last_call_time
         // 用于获取当前的时间戳，并将其存储在消息的头部中
         int64_t stamp = rmw_uros_epoch_millis();
         // 获取机器人的位置和速度信息，并将其存储在一个ROS消息（odom_msg）中
+        lock_kinematics();
         odom_t odom = kinematics.odom();
+        unlock_kinematics();
         odom_msg.header.stamp.sec = static_cast<int32_t>(stamp / 1000);              // 秒部分
         odom_msg.header.stamp.nanosec = static_cast<uint32_t>((stamp % 1000) * 1e6); // 纳秒部分
         odom_msg.pose.pose.position.x = odom.x;
@@ -662,23 +730,26 @@ void callback_sensor_publisher_timer_(rcl_timer_t *timer, int64_t last_call_time
 
         if (imu.isEnable())
         {
-            imu.getImuDriverData(imu_data);
+            imu_t imu_snapshot;
+            portENTER_CRITICAL(&imu_mux);
+            imu_snapshot = imu_data;
+            portEXIT_CRITICAL(&imu_mux);
 
             imu_msg.header.stamp.sec = static_cast<int32_t>(stamp / 1000);              // 秒部分
             imu_msg.header.stamp.nanosec = static_cast<uint32_t>((stamp % 1000) * 1e6); // 纳秒部分
 
-            imu_msg.angular_velocity.x = imu_data.angular_velocity.x;
-            imu_msg.angular_velocity.y = imu_data.angular_velocity.y;
-            imu_msg.angular_velocity.z = imu_data.angular_velocity.z;
+            imu_msg.angular_velocity.x = imu_snapshot.angular_velocity.x;
+            imu_msg.angular_velocity.y = imu_snapshot.angular_velocity.y;
+            imu_msg.angular_velocity.z = imu_snapshot.angular_velocity.z;
 
-            imu_msg.linear_acceleration.x = imu_data.linear_acceleration.x;
-            imu_msg.linear_acceleration.y = imu_data.linear_acceleration.y;
-            imu_msg.linear_acceleration.z = imu_data.linear_acceleration.z;
+            imu_msg.linear_acceleration.x = imu_snapshot.linear_acceleration.x;
+            imu_msg.linear_acceleration.y = imu_snapshot.linear_acceleration.y;
+            imu_msg.linear_acceleration.z = imu_snapshot.linear_acceleration.z;
 
-            imu_msg.orientation.x = imu_data.orientation.x;
-            imu_msg.orientation.y = imu_data.orientation.y;
-            imu_msg.orientation.z = imu_data.orientation.z;
-            imu_msg.orientation.w = imu_data.orientation.w;
+            imu_msg.orientation.x = imu_snapshot.orientation.x;
+            imu_msg.orientation.y = imu_snapshot.orientation.y;
+            imu_msg.orientation.z = imu_snapshot.orientation.z;
+            imu_msg.orientation.w = imu_snapshot.orientation.w;
 
             RCSOFTCHECK(rcl_publish(&imu_publisher, &imu_msg, NULL));
         }
@@ -689,9 +760,11 @@ void callback_sensor_publisher_timer_(rcl_timer_t *timer, int64_t last_call_time
 void callback_twist_subscription_(const void *msgin)
 {
     const geometry_msgs__msg__Twist *msg = (const geometry_msgs__msg__Twist *)msgin;
-    static float target_motor_speed1, target_motor_speed2, target_motor_speed3, target_motor_speed4;
+    float target_motor_speed1, target_motor_speed2, target_motor_speed3, target_motor_speed4;
+    lock_kinematics();
     kinematics.kinematic_inverse(msg->linear.x * 1000, msg->linear.y * 1000, msg->angular.z,
                                  target_motor_speed1, target_motor_speed2, target_motor_speed3, target_motor_speed4);
+    unlock_kinematics();
     portENTER_CRITICAL(&cmd_vel_mux);
     pid_controller[0].update_target(target_motor_speed1);
     pid_controller[1].update_target(target_motor_speed2);
@@ -721,11 +794,13 @@ void callback_config_service_(const void *req, void *res)
         float ki = config.kinematics_pid_ki();
         float kd = config.kinematics_pid_kd();
         float limit = config.kinematics_pid_out_limit();
+        portENTER_CRITICAL(&cmd_vel_mux);
         for (int i = 0; i < 4; i++)
         {
             pid_controller[i].update_pid(kp, ki, kd);
             pid_controller[i].out_limit(-limit, limit);
         }
+        portEXIT_CRITICAL(&cmd_vel_mux);
     }
     // 系统相关配置
     if (recv_key.equalsIgnoreCase("system"))
